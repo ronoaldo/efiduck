@@ -1,5 +1,6 @@
 #include "uefi.h"
 #include "smbios.h"
+#include "efi_core.h"
 #include "efi_path.h"
 #include "efi_console.h"
 #include "efi_test_helpers.h"
@@ -68,7 +69,7 @@ static EFI_STATUS find_and_chainload(
                 break;
             }
 
-            EFI_DEVICE_PATH_PROTOCOL *target_dp = efi_build_file_device_path(bs, vol_dp, rel_path);
+            EFI_DEVICE_PATH_PROTOCOL *target_dp = efiduck_build_file_device_path(bs, vol_dp, rel_path);
             if (target_dp == NULL) {
                 result = EFI_OUT_OF_RESOURCES;
                 break;
@@ -149,7 +150,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
 
     CHAR16 self_path[TESTER_MAX_PATH];
     CHAR16 driver_path[TESTER_MAX_PATH];
-    if (!efi_extract_image_filepath(self_image->FilePath, self_path, TESTER_MAX_PATH) ||
+    if (!efiduck_extract_image_filepath(self_image->FilePath, self_path, TESTER_MAX_PATH) ||
         !efiduck_sibling_path16(self_path, L"efiduck.efi", driver_path, TESTER_MAX_PATH)) {
         efi_print(st, L"  WARN: Could not resolve sibling path, using \\efiduck-test\\efiduck.efi\r\n");
         const CHAR16 *fallback = L"\\efiduck-test\\efiduck.efi";
@@ -161,7 +162,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
         driver_path[i] = 0;
     }
 
-    driver_dp = efi_build_file_device_path(bs, usb_dp, driver_path);
+    driver_dp = efiduck_build_file_device_path(bs, usb_dp, driver_path);
     if (driver_dp == NULL) {
         efi_print(st, L"  ERROR: Could not build device path for efiduck.efi\r\n");
         goto menu;

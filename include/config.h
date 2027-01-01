@@ -8,7 +8,8 @@
  * DMTF DSP0134 (SMBIOS specification) recommends string lengths <= 64 bytes.
  * Fixed buffers keep the parser 100% allocation-free for freestanding UEFI.
  */
-#define EFIDUCK_MAX_STR_LEN 64
+#define EFIDUCK_MAX_STR_LEN  64
+#define EFIDUCK_MAX_PATH_LEN 128
 
 typedef struct {
     int  has_manufacturer;
@@ -28,6 +29,10 @@ typedef struct {
 
     int  has_family;
     char family[EFIDUCK_MAX_STR_LEN + 1];
+
+    /* Optional chainload target for efiduck-chain.efi (e.g. \EFI\Debian\shimx64.efi) */
+    int  has_chainload;
+    char chainload[EFIDUCK_MAX_PATH_LEN + 1];
 
     int  verbose;
     unsigned int parsed_fields;

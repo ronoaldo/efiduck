@@ -38,11 +38,12 @@ jobs:
       - name: Run native C unit tests (ASan + UBSan)
         run: make test
 
-      - name: Run QEMU + OVMF E2E test (standard UEFI)
-        run: make e2e QEMU_TIMEOUT=90
-
-      - name: Run QEMU + OVMF E2E test (enforced Secure Boot)
-        run: make e2e-secboot QEMU_TIMEOUT=90
+      - name: Run QEMU + OVMF E2E tests (driver + chainloader, standard & Secure Boot)
+        run: |
+          make e2e QEMU_TIMEOUT=90
+          make e2e-secboot QEMU_TIMEOUT=90
+          make e2e-chain QEMU_TIMEOUT=90
+          make e2e-chain-secboot QEMU_TIMEOUT=90
 
       - name: Build interactive tester and UEFI-bootable test ISO
         run: make tester iso
@@ -51,10 +52,11 @@ jobs:
         run: |
           mkdir -p dist
           cp build/efiduck.efi dist/efiduck.efi
+          cp build/efiduck-chain.efi dist/efiduck-chain.efi
           cp build/efiduck-test.efi dist/efiduck-test.efi
           cp build/efiduck-test.iso dist/efiduck-test.iso
           cp testdata/efiduck.conf dist/efiduck.conf.example
-          (cd dist && sha256sum efiduck.efi efiduck-test.efi efiduck-test.iso efiduck.conf.example > SHA256SUMS)
+          (cd dist && sha256sum efiduck.efi efiduck-chain.efi efiduck-test.efi efiduck-test.iso efiduck.conf.example > SHA256SUMS)
           ls -lh dist/
           cat dist/SHA256SUMS
 
@@ -86,6 +88,7 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             dist/efiduck.efi \
+            dist/efiduck-chain.efi \
             dist/efiduck-test.efi \
             dist/efiduck-test.iso \
             dist/efiduck.conf.example \

@@ -225,6 +225,31 @@ static void test_efi_sibling_path_resolution(void) {
     assert(efiduck_sibling_path16(p1, NULL, out, 64) == 0);
 }
 
+static void test_config_parse_chainload(void) {
+    const char raw1[] =
+        "product_name = Jupiter\n"
+        "chainload = /EFI/Debian/shimx64.efi\n";
+
+    EfiduckConfig cfg;
+    assert(efiduck_config_parse(raw1, sizeof(raw1) - 1, &cfg) == 1);
+    assert(cfg.has_product_name && strcmp(cfg.product_name, "Jupiter") == 0);
+    assert(cfg.has_chainload == 1);
+    assert(strcmp(cfg.chainload, "\\EFI\\Debian\\shimx64.efi") == 0);
+    assert(cfg.parsed_fields == 1); /* chainload does not count as SMBIOS field */
+
+    /* Relative path without leading slash gets normalized with leading '\' */
+    const char raw2[] = "chainload = \"EFI/Microsoft/Boot/bootmgfw.efi\"\r\n";
+    assert(efiduck_config_parse(raw2, sizeof(raw2) - 1, &cfg) == 1);
+    assert(cfg.has_chainload == 1);
+    assert(strcmp(cfg.chainload, "\\EFI\\Microsoft\\Boot\\bootmgfw.efi") == 0);
+    assert(cfg.parsed_fields == 0);
+
+    /* Empty chainload stays unset */
+    const char raw3[] = "chainload =   \n";
+    assert(efiduck_config_parse(raw3, sizeof(raw3) - 1, &cfg) == 1);
+    assert(cfg.has_chainload == 0);
+}
+
 int main(void) {
     printf("Running efiduck unit tests...\n");
     RUN_TEST(test_smbios_type1_full_2_4);
@@ -235,6 +260,7 @@ int main(void) {
     RUN_TEST(test_config_parse_testdata_file);
     RUN_TEST(test_config_null_and_empty_inputs);
     RUN_TEST(test_efi_sibling_path_resolution);
+    RUN_TEST(test_config_parse_chainload);
     printf("All %d unit tests passed!\n", tests_run);
     return 0;
 }

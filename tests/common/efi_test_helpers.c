@@ -1,18 +1,6 @@
 #include "efi_test_helpers.h"
 #include "efi_console.h"
 
-static UINT16 dp_node_length(const EFI_DEVICE_PATH_PROTOCOL *node) {
-    return (UINT16)((UINT16)node->Length[0] | ((UINT16)node->Length[1] << 8));
-}
-
-static UINTN str16_len(const CHAR16 *s) {
-    UINTN n = 0;
-    while (s[n] != 0) {
-        n++;
-    }
-    return n;
-}
-
 static int guid_eq(const EFI_GUID *a, const EFI_GUID *b) {
     if (a->Data1 != b->Data1 || a->Data2 != b->Data2 || a->Data3 != b->Data3) {
         return 0;
@@ -25,97 +13,18 @@ static int guid_eq(const EFI_GUID *a, const EFI_GUID *b) {
     return 1;
 }
 
-EFI_DEVICE_PATH_PROTOCOL *efi_build_file_device_path(
-    EFI_BOOT_SERVICES *bs,
-    const EFI_DEVICE_PATH_PROTOCOL *device_dp,
-    const CHAR16 *file_path
-) {
-    UINTN prefix_len = 0;
-    const UINT8 *cursor = (const UINT8 *)device_dp;
-    while (1) {
-        const EFI_DEVICE_PATH_PROTOCOL *node = (const EFI_DEVICE_PATH_PROTOCOL *)cursor;
-        UINT16 len = dp_node_length(node);
-        if (len < 4) {
-            return NULL;
-        }
-        if (node->Type == EFI_DP_TYPE_END && node->SubType == EFI_DP_SUBTYPE_END_ENTIRE) {
-            break;
-        }
-        prefix_len += len;
-        cursor += len;
+static int str8_eq(const char *a, const char *b) {
+    if (a == NULL || b == NULL) {
+        return 0;
     }
-
-    UINTN path_bytes = (str16_len(file_path) + 1) * sizeof(CHAR16);
-    UINT16 file_node_len = (UINT16)(4 + path_bytes);
-    UINTN total_len = prefix_len + file_node_len + 4;
-
-    UINT8 *buf = NULL;
-    if (EFI_ERROR(bs->AllocatePool(EfiBootServicesData, total_len, (VOID **)&buf))) {
-        return NULL;
-    }
-
-    bs->CopyMem(buf, device_dp, prefix_len);
-
-    UINT8 *file_node = buf + prefix_len;
-    file_node[0] = EFI_DP_TYPE_MEDIA;
-    file_node[1] = EFI_DP_SUBTYPE_FILEPATH;
-    file_node[2] = (UINT8)(file_node_len & 0xFF);
-    file_node[3] = (UINT8)((file_node_len >> 8) & 0xFF);
-    bs->CopyMem(file_node + 4, file_path, path_bytes);
-
-    UINT8 *end_node = file_node + file_node_len;
-    end_node[0] = EFI_DP_TYPE_END;
-    end_node[1] = EFI_DP_SUBTYPE_END_ENTIRE;
-    end_node[2] = 4;
-    end_node[3] = 0;
-
-    return (EFI_DEVICE_PATH_PROTOCOL *)buf;
-}
-
-BOOLEAN efi_extract_image_filepath(
-    const EFI_DEVICE_PATH_PROTOCOL *dp,
-    CHAR16 *out,
-    UINTN out_cap
-) {
-    if (dp == NULL || out == NULL || out_cap < 2) {
-        return FALSE;
-    }
-
-    UINTN pos = 0;
-    const UINT8 *cursor = (const UINT8 *)dp;
-
-    while (1) {
-        const EFI_DEVICE_PATH_PROTOCOL *node = (const EFI_DEVICE_PATH_PROTOCOL *)cursor;
-        UINT16 len = dp_node_length(node);
-        if (len < 4) {
-            break;
+    while (*a != '\0' && *b != '\0') {
+        if (*a != *b) {
+            return 0;
         }
-        if (node->Type == EFI_DP_TYPE_END && node->SubType == EFI_DP_SUBTYPE_END_ENTIRE) {
-            break;
-        }
-        if (node->Type == EFI_DP_TYPE_MEDIA && node->SubType == EFI_DP_SUBTYPE_FILEPATH) {
-            const CHAR16 *seg = (const CHAR16 *)(cursor + 4);
-            UINTN seg_chars = (UINTN)(len - 4) / sizeof(CHAR16);
-
-            if (pos > 0 && out[pos - 1] != L'\\' && seg_chars > 0 && seg[0] != L'\\') {
-                if (pos + 1 >= out_cap) {
-                    return FALSE;
-                }
-                out[pos++] = L'\\';
-            }
-
-            for (UINTN i = 0; i < seg_chars && seg[i] != 0; i++) {
-                if (pos + 1 >= out_cap) {
-                    return FALSE;
-                }
-                out[pos++] = seg[i];
-            }
-        }
-        cursor += len;
+        a++;
+        b++;
     }
-
-    out[pos] = 0;
-    return pos > 0;
+    return *a == '\0' && *b == '\0';
 }
 
 int efi_read_smbios_type1_via_protocol(EFI_SYSTEM_TABLE *st, SmbiosType1View *out) {
@@ -220,4 +129,37 @@ VOID efi_print_smbios_type1_view(EFI_SYSTEM_TABLE *st, const SmbiosType1View *v)
     print_kv(st, L"Serial Number", v->serial_number);
     print_kv(st, L"SKU Number   ", v->sku_number);
     print_kv(st, L"Family       ", v->family);
+}
+
+static int assert_field(
+    EFI_SYSTEM_TABLE *st,
+    const CHAR16 *source,
+    const CHAR16 *name,
+    const char *actual,
+    const char *expected
+) {
+    if (str8_eq(actual, expected)) {
+        return 1;
+    }
+    efi_print(st, L"[e2e] FAIL (");
+    efi_print(st, source);
+    efi_print(st, L") ");
+    efi_print(st, name);
+    efi_print(st, L": expected '");
+    efi_print_ascii(st, expected);
+    efi_print(st, L"', got '");
+    efi_print_ascii(st, actual);
+    efi_print(st, L"'\r\n");
+    return 0;
+}
+
+int efi_assert_patched_testdata(EFI_SYSTEM_TABLE *st, const CHAR16 *source, const SmbiosType1View *v) {
+    int ok = 1;
+    ok &= assert_field(st, source, L"Manufacturer",  v->manufacturer,  "ASUSTeK COMPUTER INC.");
+    ok &= assert_field(st, source, L"Product Name",  v->product_name,  "Jupiter Workstation (TUF X570-PLUS/BR)");
+    ok &= assert_field(st, source, L"Version",       v->version,       "1.0");
+    ok &= assert_field(st, source, L"Serial Number", v->serial_number, "System Serial Number");
+    ok &= assert_field(st, source, L"SKU Number",    v->sku_number,    "JUPITER-X570");
+    ok &= assert_field(st, source, L"Family",        v->family,        "Custom Desktop");
+    return ok;
 }

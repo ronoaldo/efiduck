@@ -54,6 +54,28 @@ static void set_string_field(
     }
 }
 
+static void set_chainload_field(int *has_flag, char *dst, const char *val, size_t val_len) {
+    char tmp[EFIDUCK_MAX_PATH_LEN + 1];
+    copy_sanitized_ascii(tmp, EFIDUCK_MAX_PATH_LEN, val, val_len);
+
+    if (tmp[0] == '\0') {
+        dst[0] = '\0';
+        *has_flag = 0;
+        return;
+    }
+
+    /* Normalize '/' to '\' and ensure a leading '\' for UEFI file paths */
+    size_t out = 0;
+    if (tmp[0] != '\\' && tmp[0] != '/') {
+        dst[out++] = '\\';
+    }
+    for (size_t i = 0; tmp[i] != '\0' && out < EFIDUCK_MAX_PATH_LEN; i++) {
+        dst[out++] = (tmp[i] == '/') ? '\\' : tmp[i];
+    }
+    dst[out] = '\0';
+    *has_flag = 1;
+}
+
 void efiduck_config_init(EfiduckConfig *cfg) {
     if (cfg == NULL) {
         return;
@@ -92,7 +114,6 @@ int efiduck_config_parse(const char *data, size_t len, EfiduckConfig *cfg) {
         }
         size_t line_end = pos;
 
-        /* Advance past CRLF or LF */
         if (pos < len && data[pos] == '\r') {
             pos++;
         }
@@ -100,21 +121,17 @@ int efiduck_config_parse(const char *data, size_t len, EfiduckConfig *cfg) {
             pos++;
         }
 
-        /* Trim leading whitespace */
         while (line_start < line_end && is_space(data[line_start])) {
             line_start++;
         }
-        /* Trim trailing whitespace */
         while (line_end > line_start && is_space(data[line_end - 1])) {
             line_end--;
         }
 
-        /* Skip blank lines and comments */
         if (line_start == line_end || data[line_start] == '#' || data[line_start] == ';') {
             continue;
         }
 
-        /* Find '=' separator */
         size_t eq = line_start;
         while (eq < line_end && data[eq] != '=') {
             eq++;
@@ -124,7 +141,6 @@ int efiduck_config_parse(const char *data, size_t len, EfiduckConfig *cfg) {
             continue;
         }
 
-        /* Extract and trim key */
         size_t key_start = line_start;
         size_t key_end = eq;
         while (key_end > key_start && is_space(data[key_end - 1])) {
@@ -133,7 +149,6 @@ int efiduck_config_parse(const char *data, size_t len, EfiduckConfig *cfg) {
         size_t key_len = key_end - key_start;
         const char *key = data + key_start;
 
-        /* Extract and trim value */
         size_t val_start = eq + 1;
         size_t val_end = line_end;
         while (val_start < val_end && is_space(data[val_start])) {
@@ -143,7 +158,6 @@ int efiduck_config_parse(const char *data, size_t len, EfiduckConfig *cfg) {
             val_end--;
         }
 
-        /* Strip matching outer single or double quotes */
         if (val_end - val_start >= 2) {
             char first = data[val_start];
             char last = data[val_end - 1];
@@ -168,6 +182,8 @@ int efiduck_config_parse(const char *data, size_t len, EfiduckConfig *cfg) {
             set_string_field(&cfg->has_sku_number, cfg->sku_number, val, val_len, &cfg->parsed_fields);
         } else if (key_equals(key, key_len, "family")) {
             set_string_field(&cfg->has_family, cfg->family, val, val_len, &cfg->parsed_fields);
+        } else if (key_equals(key, key_len, "chainload")) {
+            set_chainload_field(&cfg->has_chainload, cfg->chainload, val, val_len);
         } else if (key_equals(key, key_len, "verbose")) {
             if (key_equals(val, val_len, "0") || key_equals(val, val_len, "false") || key_equals(val, val_len, "no")) {
                 cfg->verbose = 0;

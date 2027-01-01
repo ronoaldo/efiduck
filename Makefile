@@ -3,6 +3,8 @@ HOST_CC     := gcc
 BUILD_DIR   := build
 ESP_DIR     := $(BUILD_DIR)/esp
 ESP_SB_DIR  := $(BUILD_DIR)/esp-secboot
+ESP_CH_DIR  := $(BUILD_DIR)/esp-chain
+ESP_CSB_DIR := $(BUILD_DIR)/esp-chain-secboot
 
 OVMF_CODE          ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS          ?= /usr/share/OVMF/OVMF_VARS_4M.fd
@@ -35,22 +37,27 @@ DRIVER_LDFLAGS := -nostdlib -s -Wl,--subsystem,11 -e efi_main
 # Subsystem 10 = EFI_APPLICATION
 APP_LDFLAGS    := -nostdlib -s -Wl,--subsystem,10 -e efi_main
 
-DRIVER_SRCS := src/driver.c src/smbios.c src/config.c src/efi_path.c src/efi_console.c
-RUNNER_SRCS := tests/e2e/runner.c tests/common/efi_test_helpers.c src/smbios.c src/efi_console.c
-TESTER_SRCS := tools/efiduck_test.c tests/common/efi_test_helpers.c src/smbios.c src/efi_path.c src/efi_console.c
+CORE_SRCS   := src/efi_core.c src/smbios.c src/config.c src/efi_path.c src/efi_console.c
+DRIVER_SRCS := src/driver.c $(CORE_SRCS)
+CHAIN_SRCS  := src/chainloader.c $(CORE_SRCS)
+RUNNER_SRCS := tests/e2e/runner.c tests/common/efi_test_helpers.c $(CORE_SRCS)
+TARGET_SRCS := tests/e2e/chain_target.c tests/common/efi_test_helpers.c src/smbios.c src/efi_console.c
+TESTER_SRCS := tools/efiduck_test.c tests/common/efi_test_helpers.c $(CORE_SRCS)
 UNIT_SRCS   := tests/unit/test_main.c src/smbios.c src/config.c src/efi_path.c
-HEADERS     := include/uefi.h include/smbios.h include/config.h include/efi_path.h include/efi_console.h tests/common/efi_test_helpers.h
+HEADERS     := include/uefi.h include/smbios.h include/config.h include/efi_path.h include/efi_core.h include/efi_console.h tests/common/efi_test_helpers.h
 
 DRIVER_EFI  := $(BUILD_DIR)/efiduck.efi
+CHAIN_EFI   := $(BUILD_DIR)/efiduck-chain.efi
 RUNNER_EFI  := $(BUILD_DIR)/e2e-runner.efi
+TARGET_EFI  := $(BUILD_DIR)/e2e-chain-target.efi
 TESTER_EFI  := $(BUILD_DIR)/efiduck-test.efi
 UNIT_BIN    := $(BUILD_DIR)/unit-tests
 
 SMBIOS_QEMU_ARGS := -smbios type=1,manufacturer="System manufacturer",product="System Product Name",version="System Version",serial="System Serial Number",sku="SKU",family="To be filled by O.E.M."
 
-.PHONY: all clean test e2e e2e-secboot check logo-png tester iso
+.PHONY: all clean test e2e e2e-secboot e2e-chain e2e-chain-secboot check logo-png tester iso
 
-all: $(DRIVER_EFI)
+all: $(DRIVER_EFI) $(CHAIN_EFI)
 
 tester: $(DRIVER_EFI) $(TESTER_EFI)
 
@@ -60,8 +67,14 @@ $(BUILD_DIR):
 $(DRIVER_EFI): $(DRIVER_SRCS) $(HEADERS) | $(BUILD_DIR)
 	$(EFI_CC) $(EFI_CFLAGS) $(DRIVER_SRCS) $(DRIVER_LDFLAGS) -o $@
 
+$(CHAIN_EFI): $(CHAIN_SRCS) $(HEADERS) | $(BUILD_DIR)
+	$(EFI_CC) $(EFI_CFLAGS) $(CHAIN_SRCS) $(APP_LDFLAGS) -o $@
+
 $(RUNNER_EFI): $(RUNNER_SRCS) $(HEADERS) | $(BUILD_DIR)
 	$(EFI_CC) $(EFI_CFLAGS) -Itests/common $(RUNNER_SRCS) $(APP_LDFLAGS) -o $@
+
+$(TARGET_EFI): $(TARGET_SRCS) $(HEADERS) | $(BUILD_DIR)
+	$(EFI_CC) $(EFI_CFLAGS) -Itests/common $(TARGET_SRCS) $(APP_LDFLAGS) -o $@
 
 $(TESTER_EFI): $(TESTER_SRCS) $(HEADERS) | $(BUILD_DIR)
 	$(EFI_CC) $(EFI_CFLAGS) -Itests/common $(TESTER_SRCS) $(APP_LDFLAGS) -o $@
@@ -73,7 +86,7 @@ $(UNIT_BIN): $(UNIT_SRCS) $(HEADERS) | $(BUILD_DIR)
 test: $(UNIT_BIN)
 	./$(UNIT_BIN)
 
-# Run automated End-to-End test in QEMU + OVMF (standard UEFI)
+# Run automated End-to-End test for Boot Service Driver (standard UEFI)
 e2e: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@rm -rf $(ESP_DIR) $(BUILD_DIR)/e2e.log
 	@mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/drivers
@@ -96,7 +109,7 @@ e2e: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@tr -d '\r' < $(BUILD_DIR)/e2e.log | sed 's/\x1b\[[0-9;=]*[a-zA-Z]//g'
 	@grep -q "\[e2e-runner\] PASS:" $(BUILD_DIR)/e2e.log
 
-# Run automated End-to-End test in QEMU + OVMF with Secure Boot enforced (sbsign)
+# Run automated End-to-End test for Boot Service Driver with Secure Boot enforced
 e2e-secboot: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@rm -rf $(ESP_SB_DIR) $(BUILD_DIR)/e2e-secboot.log $(BUILD_DIR)/snakeoil.key
 	@mkdir -p $(ESP_SB_DIR)/EFI/BOOT $(ESP_SB_DIR)/EFI/drivers
@@ -122,7 +135,58 @@ e2e-secboot: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@tr -d '\r' < $(BUILD_DIR)/e2e-secboot.log | sed 's/\x1b\[[0-9;=]*[a-zA-Z]//g'
 	@grep -q "\[e2e-runner\] PASS:" $(BUILD_DIR)/e2e-secboot.log
 
-check: test e2e e2e-secboot
+# Run automated End-to-End test for Chainloader (efiduck-chain.efi -> target.efi)
+e2e-chain: $(CHAIN_EFI) $(TARGET_EFI) testdata/efiduck.conf
+	@rm -rf $(ESP_CH_DIR) $(BUILD_DIR)/e2e-chain.log
+	@mkdir -p $(ESP_CH_DIR)/EFI/BOOT $(ESP_CH_DIR)/EFI/test
+	@cp $(CHAIN_EFI) $(ESP_CH_DIR)/EFI/BOOT/BOOTX64.EFI
+	@cp $(TARGET_EFI) $(ESP_CH_DIR)/EFI/test/target.efi
+	@cp testdata/efiduck.conf $(ESP_CH_DIR)/EFI/BOOT/efiduck.conf
+	@printf '\nchainload = \\EFI\\test\\target.efi\n' >> $(ESP_CH_DIR)/EFI/BOOT/efiduck.conf
+	@cp $(OVMF_VARS) $(BUILD_DIR)/OVMF_VARS_CH.fd
+	@timeout $(QEMU_TIMEOUT) $(QEMU) $(KVM_FLAG) \
+		-machine q35 \
+		-m 256M \
+		-display none \
+		-vga none \
+		-net none \
+		-serial file:$(BUILD_DIR)/e2e-chain.log \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+		-drive if=pflash,format=raw,file=$(BUILD_DIR)/OVMF_VARS_CH.fd \
+		-drive format=raw,file=fat:rw:$(ESP_CH_DIR) \
+		$(SMBIOS_QEMU_ARGS) \
+		</dev/null
+	@tr -d '\r' < $(BUILD_DIR)/e2e-chain.log | sed 's/\x1b\[[0-9;=]*[a-zA-Z]//g'
+	@grep -q "\[e2e-chain-target\] PASS:" $(BUILD_DIR)/e2e-chain.log
+
+# Run automated End-to-End test for Chainloader with Secure Boot enforced
+e2e-chain-secboot: $(CHAIN_EFI) $(TARGET_EFI) testdata/efiduck.conf
+	@rm -rf $(ESP_CSB_DIR) $(BUILD_DIR)/e2e-chain-secboot.log $(BUILD_DIR)/snakeoil.key
+	@mkdir -p $(ESP_CSB_DIR)/EFI/BOOT $(ESP_CSB_DIR)/EFI/test
+	@openssl pkey -in $(SNAKEOIL_KEY) -passin pass:snakeoil -out $(BUILD_DIR)/snakeoil.key 2>/dev/null
+	@$(SBSIGN) --key $(BUILD_DIR)/snakeoil.key --cert $(SNAKEOIL_CERT) --output $(ESP_CSB_DIR)/EFI/BOOT/BOOTX64.EFI $(CHAIN_EFI)
+	@$(SBSIGN) --key $(BUILD_DIR)/snakeoil.key --cert $(SNAKEOIL_CERT) --output $(ESP_CSB_DIR)/EFI/test/target.efi $(TARGET_EFI)
+	@rm -f $(BUILD_DIR)/snakeoil.key
+	@cp testdata/efiduck.conf $(ESP_CSB_DIR)/EFI/BOOT/efiduck.conf
+	@printf '\nchainload = \\EFI\\test\\target.efi\n' >> $(ESP_CSB_DIR)/EFI/BOOT/efiduck.conf
+	@cp $(OVMF_SECBOOT_VARS) $(BUILD_DIR)/OVMF_VARS_CSB.fd
+	@timeout $(QEMU_TIMEOUT) $(QEMU) $(KVM_FLAG) \
+		-machine q35,smm=on \
+		-m 256M \
+		-display none \
+		-vga none \
+		-net none \
+		-global driver=cfi.pflash01,property=secure,value=on \
+		-serial file:$(BUILD_DIR)/e2e-chain-secboot.log \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_SECBOOT_CODE) \
+		-drive if=pflash,format=raw,file=$(BUILD_DIR)/OVMF_VARS_CSB.fd \
+		-drive format=raw,file=fat:rw:$(ESP_CSB_DIR) \
+		$(SMBIOS_QEMU_ARGS) \
+		</dev/null
+	@tr -d '\r' < $(BUILD_DIR)/e2e-chain-secboot.log | sed 's/\x1b\[[0-9;=]*[a-zA-Z]//g'
+	@grep -q "\[e2e-chain-target\] PASS:" $(BUILD_DIR)/e2e-chain-secboot.log
+
+check: test e2e e2e-secboot e2e-chain e2e-chain-secboot
 
 # Build a UEFI-bootable test ISO (works in Ventoy, VMs, and USB sticks)
 ISO_DRIVER  ?= $(DRIVER_EFI)
