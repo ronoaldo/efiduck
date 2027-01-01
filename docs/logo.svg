@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 18 238 184" width="238" height="184" fill="none">
+  <title>efiduck</title>
+
+  <!-- Tail flick flowing seamlessly from the back of 'e' -->
+  <path d="M 48 130 C 35 123, 30 110, 35 98"
+        stroke="#F5A623"
+        stroke-width="13.5"
+        stroke-linecap="round"/>
+
+  <!-- Letter 'e': slightly more compact duck body + curved wing, tucked closer to 'f' -->
+  <path d="M 65 132
+           C 74 145, 98 148, 118 139
+           C 118 115, 104 102, 83 102
+           C 60 102, 46 119, 46 143
+           C 46 168, 66 184, 93 184
+           C 107 184, 118 180, 127 173"
+        stroke="#F5A623"
+        stroke-width="15.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+  <!-- Crisp tucked feather accent below the wing -->
+  <path d="M 78 156 C 88 160, 99 159, 108 154"
+        stroke="#F5A623"
+        stroke-width="6"
+        stroke-linecap="round"/>
+
+  <!-- Letter 'f': graceful neck rising into the rounded duck head -->
+  <path d="M 142 182
+           L 142 74
+           C 142 45, 158 32, 180 32
+           C 199 32, 210 46, 210 66"
+        stroke="#F5A623"
+        stroke-width="16"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Crossbar of 'f' cleanly separated above 'e', sculpted into a smiling duck bill -->
+  <path d="M 172 95
+           C 190 86, 212 82, 232 84
+           C 243 85, 246 94, 238 101
+           C 227 111, 202 114, 184 105
+           C 178 102, 174 99, 172 95 Z"
+        fill="#F97316"/>
+  <path d="M 131 92
+           L 192 92
+           C 206 92, 219 89, 232 90"
+        stroke="#F97316"
+        stroke-width="13"
+        stroke-linecap="round"/>
+  <!-- Smiling mouth crease on the bill -->
+  <path d="M 194 101 C 209 104, 224 102, 234 97"
+        stroke="#C2410C"
+        stroke-width="3.2"
+        stroke-linecap="round"/>
+
+  <!-- Letter 'i': dot = expressive eye (high contrast on light & dark), stem = duck chest -->
+  <circle cx="176" cy="63" r="11.5" fill="#FFFFFF"/>
+  <circle cx="176" cy="63" r="9" fill="#0F172A"/>
+  <circle cx="179.2" cy="59.8" r="2.8" fill="#FFFFFF"/>
+
+  <path d="M 176 124
+           C 178 140, 179 154, 176 164
+           C 174 174, 169 182, 162 183"
+        stroke="#F5A623"
+        stroke-width="16"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+</svg>

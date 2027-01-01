@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.jpg" alt="efiduck logo" width="240">
+  <img src="docs/logo.svg" alt="efiduck logo" width="220">
 </p>
 
 <h1 align="center">efiduck</h1>
