@@ -71,7 +71,15 @@ typedef enum {
     EfiResetPlatformSpecific
 } EFI_RESET_TYPE;
 
+/* Search type for BootServices->LocateHandleBuffer */
+typedef enum {
+    AllHandles,
+    ByRegisterNotify,
+    ByProtocol
+} EFI_LOCATE_SEARCH_TYPE;
+
 /* Forward declarations */
+typedef struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL  EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
 typedef struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 typedef struct _EFI_BOOT_SERVICES               EFI_BOOT_SERVICES;
 typedef struct _EFI_RUNTIME_SERVICES            EFI_RUNTIME_SERVICES;
@@ -80,6 +88,19 @@ typedef struct _EFI_DEVICE_PATH_PROTOCOL        EFI_DEVICE_PATH_PROTOCOL;
 typedef struct _EFI_SMBIOS_PROTOCOL             EFI_SMBIOS_PROTOCOL;
 typedef struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
 typedef struct _EFI_FILE_PROTOCOL               EFI_FILE_PROTOCOL;
+
+typedef struct {
+    UINT16 ScanCode;
+    CHAR16 UnicodeChar;
+} EFI_INPUT_KEY;
+
+#define EFI_SCAN_ESC 0x0017
+
+struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL {
+    EFI_STATUS (EFIAPI *Reset)(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, BOOLEAN ExtendedVerification);
+    EFI_STATUS (EFIAPI *ReadKeyStroke)(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, EFI_INPUT_KEY *Key);
+    VOID               *WaitForKey;
+};
 
 struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
     EFI_STATUS (EFIAPI *Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, BOOLEAN ExtendedVerification);
@@ -264,7 +285,7 @@ struct _EFI_BOOT_SERVICES {
     /* Event & Timer Services */
     VOID *CreateEvent;
     VOID *SetTimer;
-    VOID *WaitForEvent;
+    EFI_STATUS (EFIAPI *WaitForEvent)(UINTN NumberOfEvents, VOID **Event, UINTN *Index);
     VOID *SignalEvent;
     VOID *CloseEvent;
     VOID *CheckEvent;
@@ -314,7 +335,13 @@ struct _EFI_BOOT_SERVICES {
 
     /* Library Services */
     VOID *ProtocolsPerHandle;
-    VOID *LocateHandleBuffer;
+    EFI_STATUS (EFIAPI *LocateHandleBuffer)(
+        EFI_LOCATE_SEARCH_TYPE  SearchType,
+        EFI_GUID               *Protocol,
+        VOID                   *SearchKey,
+        UINTN                  *NoHandles,
+        EFI_HANDLE            **Buffer
+    );
     EFI_STATUS (EFIAPI *LocateProtocol)(EFI_GUID *Protocol, VOID *Registration, VOID **Interface);
     VOID *InstallMultipleProtocolInterfaces;
     VOID *UninstallMultipleProtocolInterfaces;
@@ -338,7 +365,7 @@ struct _EFI_SYSTEM_TABLE {
     CHAR16                          *FirmwareVendor;
     UINT32                           FirmwareRevision;
     EFI_HANDLE                       ConsoleInHandle;
-    VOID                            *ConIn;
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *ConIn;
     EFI_HANDLE                       ConsoleOutHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
     EFI_HANDLE                       StandardErrorHandle;
@@ -354,18 +381,24 @@ struct _EFI_SYSTEM_TABLE {
  * Prevents silent pointer misalignment in protocol vtables.
  */
 _Static_assert(sizeof(EFI_TABLE_HEADER) == 24, "EFI_TABLE_HEADER size mismatch");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConIn) == 48, "EFI_SYSTEM_TABLE.ConIn offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64, "EFI_SYSTEM_TABLE.ConOut offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88, "EFI_SYSTEM_TABLE.RuntimeServices offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "EFI_SYSTEM_TABLE.BootServices offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, NumberOfTableEntries) == 104, "EFI_SYSTEM_TABLE.NumberOfTableEntries offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, ConfigurationTable) == 112, "EFI_SYSTEM_TABLE.ConfigurationTable offset mismatch");
 
+_Static_assert(offsetof(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, ReadKeyStroke) == 8, "ConIn.ReadKeyStroke offset mismatch");
+_Static_assert(offsetof(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, WaitForKey) == 16, "ConIn.WaitForKey offset mismatch");
+
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 24 + 10 * 8, "EFI_RUNTIME_SERVICES.ResetSystem offset mismatch");
 
 _Static_assert(offsetof(EFI_BOOT_SERVICES, AllocatePool) == 24 + 5 * 8, "EFI_BOOT_SERVICES.AllocatePool offset mismatch");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, WaitForEvent) == 24 + 9 * 8, "EFI_BOOT_SERVICES.WaitForEvent offset mismatch");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, HandleProtocol) == 24 + 16 * 8, "EFI_BOOT_SERVICES.HandleProtocol offset mismatch");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, LoadImage) == 24 + 22 * 8, "EFI_BOOT_SERVICES.LoadImage offset mismatch");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, StartImage) == 24 + 23 * 8, "EFI_BOOT_SERVICES.StartImage offset mismatch");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, LocateHandleBuffer) == 24 + 36 * 8, "EFI_BOOT_SERVICES.LocateHandleBuffer offset mismatch");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, LocateProtocol) == 24 + 37 * 8, "EFI_BOOT_SERVICES.LocateProtocol offset mismatch");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, CopyMem) == 24 + 41 * 8, "EFI_BOOT_SERVICES.CopyMem offset mismatch");
 

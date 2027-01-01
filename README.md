@@ -22,7 +22,7 @@ Serial Number: System Serial Number
 Family:        To be filled by O.E.M.
 ```
 
-While the motherboard itself is usually identified properly in SMBIOS Type 2 (*Base Board*), operating systems and device inventories (such as Windows Account *Devices*, `fwupdmgr`, and `/sys/class/dmi/id/product_name`) frequently read Type 1 and display `System Product Name`.
+While the motherboard itself is usually identified properly in SMBIOS Type 2 (*Base Board*), operating systems and device inventories (such as Windows Account *Devices*, `msinfo32`, `fwupdmgr`, and `/sys/class/dmi/id/product_name`) frequently read Type 1 and display `System Product Name`.
 
 Modifying the motherboard's SPI Flash / NVRAM with leaked vendor tools is risky, often blocked by firmware write-protection, and can be wiped on BIOS updates.
 
@@ -49,7 +49,7 @@ Place `efiduck.conf` in the same directory as `efiduck.efi` on your EFI System P
 ```ini
 # Leave any field commented or empty to keep the firmware's original value.
 manufacturer = ASUSTeK COMPUTER INC.
-product_name = "Jupiter Workstation (TUF X570-PLUS/BR)"
+product_name = "Jupiter Workstation - TUF X570-PLUS/BR"
 version      = 1.0
 sku_number   = JUPITER-X570
 family       = Custom Desktop
@@ -60,6 +60,8 @@ family       = Custom Desktop
 # Set to false to silence UEFI console messages during boot
 verbose = true
 ```
+
+> **Tip:** `systemd` (`hostnamectl`) sanitizes parentheses `(` `)` into underscores `_`. Avoid parentheses in `product_name` if you want identical formatting across `dmidecode`, `hostnamectl`, and Windows.
 
 | Key | Alias | SMBIOS Type 1 Field | Max Length |
 | :--- | :--- | :--- | :--- |
@@ -78,66 +80,151 @@ verbose = true
 ### Prerequisites (Debian / Ubuntu)
 
 ```bash
-sudo apt install gcc-mingw-w64-x86-64 gcc make qemu-system-x86 ovmf sbsigntool
+sudo apt install gcc-mingw-w64-x86-64 gcc make qemu-system-x86 ovmf sbsigntool mtools xorriso
 ```
 
-### Build the UEFI Driver
+### Build Targets
 
 ```bash
-make
-# Output: build/efiduck.efi (~9.5 KB PE32+ EFI Boot Service Driver)
-```
-
-### Run Unit & End-to-End Tests
-
-```bash
+make              # Builds build/efiduck.efi (~9.5 KB EFI Boot Service Driver)
+make tester       # Also builds build/efiduck-test.efi (interactive real-hardware tester)
+make iso          # Builds build/efiduck-test.iso (UEFI-bootable test ISO for Ventoy / VMs)
 make test         # Native C unit tests with AddressSanitizer + UBSan
 make e2e          # Automated QEMU + OVMF test (verifies EFI_SMBIOS_PROTOCOL + raw ConfigurationTable)
 make e2e-secboot  # Automated QEMU + OVMF test with Secure Boot enforced (signed via sbsign)
-make check        # Runs all of the above
+make check        # Runs test + e2e + e2e-secboot
 ```
 
 ---
 
-## Signing for Secure Boot
+## Secure Boot: UEFI `db` vs. MOK (Linux + Windows Dual-Boot)
 
-If your system has UEFI Secure Boot enabled, sign `build/efiduck.efi` with your own enrolled signing key (e.g., Machine Owner Key / custom `db` key):
+Understanding **where** your signing key is trusted is essential when running Secure Boot on a Linux/Windows dual-boot system:
+
+| Key Store | Trusted By | Works With |
+| :--- | :--- | :--- |
+| **UEFI `db`** *(BIOS Key Management → Append)* | The motherboard's UEFI firmware directly | `DriverOrder`, UEFI Shell, Ventoy ISO boot, Windows Boot Manager, and Linux (`shimx64.efi`) |
+| **MOK** *(`mokutil --import`)* | Only `shimx64.efi` (and loaders started *after* `shim`, such as rEFInd-via-shim or GRUB) | rEFInd launched through `shimx64.efi` — **not** `DriverOrder` or pre-shim UEFI Shell |
+
+### Option A — Enroll Your Own Key in UEFI `db` (Recommended for Dual-Boot & `DriverOrder`)
+
+1. **Generate a dedicated local signing key** (keep the `.key` file root-only and offline — never commit it to Git):
+   ```bash
+   sudo mkdir -p /etc/efiduck/keys && sudo chmod 700 /etc/efiduck/keys
+   sudo openssl req -newkey rsa:2048 -nodes \
+     -keyout /etc/efiduck/keys/efiduck-db.key \
+     -new -x509 -sha256 -days 3650 \
+     -subj "/CN=efiduck UEFI Secure Boot Key/" \
+     -out /etc/efiduck/keys/efiduck-db.crt
+   sudo chmod 600 /etc/efiduck/keys/efiduck-db.key
+   sudo openssl x509 -in /etc/efiduck/keys/efiduck-db.crt -outform DER \
+     -out /etc/efiduck/keys/efiduck-db.cer
+   ```
+   *(Most UEFI firmwares, including ASUS BIOS, accept `.cer` DER certificates directly; if your BIOS requires an `.esl` EFI Signature List, convert with `cert-to-efi-sig-list` from `efitools`.)*
+
+2. **Sign `efiduck.efi` (and optionally `efiduck-test.efi`):**
+   ```bash
+   sudo sbsign --key /etc/efiduck/keys/efiduck-db.key \
+     --cert /etc/efiduck/keys/efiduck-db.crt \
+     --output build/efiduck-signed.efi build/efiduck.efi
+   sudo sbverify --cert /etc/efiduck/keys/efiduck-db.crt build/efiduck-signed.efi
+   ```
+
+3. **Append to UEFI `db` in BIOS Setup:**
+   - Copy `efiduck-db.cer` to a FAT32 USB drive.
+   - Enter BIOS Setup → **Secure Boot** → **Key Management** → **Authorized Signatures (`db`)**.
+   - Choose **`Append`** / **`Update`** (**NEVER** *Delete* or *Replace*, or you will remove Microsoft's UEFI CA certificates and break Windows / Linux shim boot!).
+   - Select `efiduck-db.cer` and confirm.
+
+### Option B — Enroll in MOK (Linux / rEFInd behind `shimx64.efi`)
+
+If you load `efiduck.efi` from **rEFInd launched through `shimx64.efi`**, you can enroll your `.cer` via `mokutil` without touching BIOS `db` (and without changing PCR 7):
 
 ```bash
-sbsign --key /path/to/db.key --cert /path/to/db.crt \
-  --output build/efiduck-signed.efi build/efiduck.efi
+sudo mokutil --import /etc/efiduck/keys/efiduck-db.cer
+# Reboot and complete enrollment in MokManager
 ```
+
+> **Note on Linux `shim_lock`:** When Secure Boot is enabled, Debian/Ubuntu's signed `grubx64.efi` requires `shimx64.efi` to run first to register the `EFI_SHIM_LOCK_PROTOCOL`. Chainloading `grubx64.efi` directly under Secure Boot will fail with `shim_lock protocol not found`; always chainload `\EFI\Debian\shimx64.efi` (which `efiduck-test.efi` does automatically).
 
 ---
 
 ## Safe Testing & Deployment on Real Hardware
 
-> **Tip:** Before installing to your main EFI System Partition, always test on a **FAT32 USB flash drive** first! Because `efiduck` only patches RAM, unplugging the USB stick and rebooting guarantees an instant rollback.
+### 1. Zero-Setup Test via Bootable ISO (Ventoy / USB / VM)
 
-### 1. Safe First Test (UEFI Shell on USB)
-1. Copy `efiduck.efi` (signed if Secure Boot is enabled) and `efiduck.conf` to a FAT32 USB drive (e.g., `\EFI\drivers\`).
-2. Boot into a UEFI Shell and run:
-   ```shell
-   fs0:
-   load \EFI\drivers\efiduck.efi
-   smbiosview -t 1
+Before touching your main EFI System Partition or NVRAM, build `efiduck-test.iso` and drop it straight onto a **Ventoy** drive:
+
+```bash
+make iso
+# Or with your Secure Boot signed binaries:
+make iso \
+  ISO_DRIVER=build/efiduck-signed.efi \
+  ISO_TESTER=build/efiduck-test-signed.efi \
+  ISO_CONF=/path/to/your/efiduck.conf
+```
+
+Booting `efiduck-test.iso` displays:
+- **`[BEFORE]`** original SMBIOS Type 1 fields
+- Loads sibling `efiduck.efi` + `efiduck.conf`
+- **`[AFTER]`** updated fields from **both** `EFI_SMBIOS_PROTOCOL` and the raw UEFI `ConfigurationTable`
+- A 1-key menu to chainload **Debian** (`shimx64.efi`), **Windows** (`bootmgfw.efi`), or return to Ventoy.
+
+### 2. Automatic Loading via rEFInd (Verified on ASUS X570 + Secure Boot)
+
+If your motherboard ignores UEFI `DriverOrder` (common on consumer ASUS/AMI boards), **rEFInd** reliably loads `efiduck.efi` from `drivers_x64/` before launching Linux or Windows:
+
+1. Install rEFInd (`sudo apt install refind` — choose *not* to auto-overwrite `BootOrder` if you want to test safely first).
+2. If Secure Boot is enabled, sign both `refind_x64.efi` and `efiduck.efi` with your `efiduck-db.key` (enrolled in UEFI `db`):
+   ```bash
+   sudo mkdir -p /boot/efi/EFI/refind/drivers_x64
+   sudo sbsign --key /etc/efiduck/keys/efiduck-db.key --cert /etc/efiduck/keys/efiduck-db.crt \
+     --output /boot/efi/EFI/refind/refind_x64.efi /usr/share/refind/refind/refind_x64.efi
+   sudo cp build/efiduck-signed.efi /boot/efi/EFI/refind/drivers_x64/efiduck.efi
+   sudo cp testdata/efiduck.conf /boot/efi/EFI/refind/drivers_x64/efiduck.conf
    ```
-3. Boot your OS from the UEFI Shell (or exit to boot menu) and inspect `sudo dmidecode -t 1` on Linux or `msinfo32` on Windows.
-
-### 2. Automatic Loading via rEFInd (Recommended)
-Copy `efiduck.efi` and `efiduck.conf` into rEFInd's driver folder on your ESP (typically `/boot/efi/EFI/refind/drivers_x64/`). rEFInd automatically loads every `.efi` driver in that folder before launching Linux or Windows.
+3. Set `verbose = false` in `efiduck.conf` once tested — rEFInd pauses briefly whenever a loaded driver prints to stdout; disabling verbose output makes loading instant and silent.
+4. Add a `refind.conf` entry pointing Debian to `\EFI\Debian\shimx64.efi` (for Secure Boot `shim_lock`) and Windows to `\EFI\Microsoft\Boot\bootmgfw.efi`.
+5. Register with `efibootmgr` (making sure the entry is included in `BootOrder` so `BootNext` and the firmware boot menu recognize it).
 
 ### 3. Automatic Loading via UEFI `DriverOrder`
-Some motherboards support UEFI `Driver####` NVRAM entries via `efibootmgr`:
+
+On server/workstation firmwares that honor UEFI `DriverOrder`, copy signed `efiduck.efi` and `efiduck.conf` to `/boot/efi/EFI/efiduck/` and register a UEFI driver entry (adjust `--disk` and `--part` to your ESP):
+
 ```bash
+sudo mkdir -p /boot/efi/EFI/efiduck
+sudo cp build/efiduck-signed.efi /boot/efi/EFI/efiduck/efiduck.efi
+sudo cp testdata/efiduck.conf /boot/efi/EFI/efiduck/efiduck.conf
+
 sudo efibootmgr --driver --create --disk /dev/nvme1n1 --part 1 \
-  --label "efiduck" --loader '\EFI\drivers\efiduck.efi'
+  --label "efiduck" --loader '\EFI\efiduck\efiduck.efi'
 ```
-*(Note: Some consumer UEFI firmwares ignore `DriverOrder` entries during fast boot; in those cases, rEFInd is the most reliable loader. Always keep a Live USB handy when modifying NVRAM boot/driver entries.)*
+
+To remove it at any time:
+```bash
+sudo efibootmgr --driver -b 0000 -B
+```
+
+*(Note: Some consumer UEFI firmwares — including ASUS TUF GAMING X570-PLUS/BR BIOS 5031 — ignore `DriverOrder` entries during boot. Use **rEFInd** or **`efiduck-chain.efi`** on those boards.)*
 
 ### Note on TPM / Full-Disk Encryption
-- **Linux LUKS + TPM2 (`clevis` / `systemd-cryptenroll`):** SMBIOS tables are measured into **PCR 1**. If your TPM unlock is bound only to **PCR 7** (Secure Boot), patching SMBIOS does not affect automatic unlock. If bound to PCR 1, re-enroll after finalizing `efiduck.conf`.
-- **Windows BitLocker:** Suspend BitLocker (and keep your 48-digit recovery key handy) before testing SMBIOS overrides if BitLocker is enabled.
+
+- **Linux LUKS + TPM2 (`clevis` / `systemd-cryptenroll`):**
+  - SMBIOS tables are measured into **PCR 1**. If your TPM unlock is bound only to **PCR 7** (Secure Boot), patching SMBIOS does not break auto-unlock.
+  - However, **appending a new key to UEFI `db`** changes **PCR 7** once. On your first Linux boot after enrolling the key, enter your manual LUKS passphrase and re-seal the TPM slot:
+    ```bash
+    sudo clevis luks regen -d /dev/nvme1n1p2 -s 2
+    ```
+- **Windows BitLocker:** Suspend BitLocker (and keep your 48-digit recovery key handy) before enrolling keys or testing SMBIOS overrides if BitLocker is enabled.
+
+---
+
+## Tested Hardware
+
+| Motherboard | Firmware / BIOS | Secure Boot | Operating Systems Verified |
+| :--- | :--- | :--- | :--- |
+| **ASUS TUF GAMING X570-PLUS/BR** | AMI Aptio V — BIOS `5031` | Enabled (custom key appended to `db`) | Debian 13 (trixie) + Windows 11 Pro (via rEFInd `drivers_x64/` & test ISO; board ignores `DriverOrder`) |
+| **QEMU q35 + OVMF** | EDK II OVMF 4M | Both Disabled & Enforced (`sbsign`) | Automated CI E2E harness |
 
 ---
 
@@ -145,22 +232,28 @@ sudo efibootmgr --driver --create --disk /dev/nvme1n1 --part 1 \
 
 ```text
 include/
-  uefi.h          Minimal UEFI 2.10 & PI 1.7 protocol definitions + ABI _Static_asserts
-  smbios.h        SMBIOS Type 1 packed record layout and view API
-  config.h        Allocation-free efiduck.conf parser API
-  efi_path.h      UTF-16 sibling path resolver API
-  efi_console.h   UEFI console output helpers
+  uefi.h              Minimal UEFI 2.10 & PI 1.7 protocol definitions + ABI _Static_asserts
+  smbios.h            SMBIOS Type 1 packed record layout and view API
+  config.h            Allocation-free efiduck.conf parser API
+  efi_path.h          UTF-16 sibling path resolver API
+  efi_console.h       UEFI console output helpers
 src/
-  driver.c        Boot Service Driver entry point (efi_main)
-  smbios.c        Portable SMBIOS Type 1 string resolver
-  config.c        Freestanding key=value config parser
-  efi_path.c      UTF-16 sibling path resolver
-  efi_console.c   Console formatting helpers
+  driver.c            Boot Service Driver entry point (efi_main)
+  smbios.c            Portable SMBIOS Type 1 string resolver
+  config.c            Freestanding key=value config parser
+  efi_path.c          UTF-16 sibling path resolver
+  efi_console.c       Console formatting helpers
+tools/
+  efiduck_test.c      Interactive real-hardware UEFI tester (efiduck-test.efi / ISO)
 tests/
-  unit/test_main.c  Native C unit test suite (ASan + UBSan)
-  e2e/runner.c      UEFI E2E harness (verifies protocol + raw ConfigurationTable in OVMF)
+  common/             Shared UEFI DevicePath & SMBIOS test helpers
+  unit/test_main.c    Native C unit test suite (ASan + UBSan)
+  e2e/runner.c        UEFI E2E harness (verifies protocol + raw ConfigurationTable in OVMF)
 testdata/
-  efiduck.conf    Sample configuration used by unit and E2E tests
+  efiduck.conf        Sample configuration used by unit, E2E, and ISO builds
+docs/
+  logo.svg            Minimalist transparent vector logo
+  logo.png            1024x1024 transparent PNG render
 ```
 
 ---

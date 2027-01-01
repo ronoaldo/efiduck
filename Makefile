@@ -36,19 +36,23 @@ DRIVER_LDFLAGS := -nostdlib -s -Wl,--subsystem,11 -e efi_main
 APP_LDFLAGS    := -nostdlib -s -Wl,--subsystem,10 -e efi_main
 
 DRIVER_SRCS := src/driver.c src/smbios.c src/config.c src/efi_path.c src/efi_console.c
-RUNNER_SRCS := tests/e2e/runner.c src/smbios.c src/efi_console.c
+RUNNER_SRCS := tests/e2e/runner.c tests/common/efi_test_helpers.c src/smbios.c src/efi_console.c
+TESTER_SRCS := tools/efiduck_test.c tests/common/efi_test_helpers.c src/smbios.c src/efi_path.c src/efi_console.c
 UNIT_SRCS   := tests/unit/test_main.c src/smbios.c src/config.c src/efi_path.c
-HEADERS     := include/uefi.h include/smbios.h include/config.h include/efi_path.h include/efi_console.h
+HEADERS     := include/uefi.h include/smbios.h include/config.h include/efi_path.h include/efi_console.h tests/common/efi_test_helpers.h
 
 DRIVER_EFI  := $(BUILD_DIR)/efiduck.efi
 RUNNER_EFI  := $(BUILD_DIR)/e2e-runner.efi
+TESTER_EFI  := $(BUILD_DIR)/efiduck-test.efi
 UNIT_BIN    := $(BUILD_DIR)/unit-tests
 
 SMBIOS_QEMU_ARGS := -smbios type=1,manufacturer="System manufacturer",product="System Product Name",version="System Version",serial="System Serial Number",sku="SKU",family="To be filled by O.E.M."
 
-.PHONY: all clean test e2e e2e-secboot check logo-png
+.PHONY: all clean test e2e e2e-secboot check logo-png tester iso
 
 all: $(DRIVER_EFI)
+
+tester: $(DRIVER_EFI) $(TESTER_EFI)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -57,7 +61,10 @@ $(DRIVER_EFI): $(DRIVER_SRCS) $(HEADERS) | $(BUILD_DIR)
 	$(EFI_CC) $(EFI_CFLAGS) $(DRIVER_SRCS) $(DRIVER_LDFLAGS) -o $@
 
 $(RUNNER_EFI): $(RUNNER_SRCS) $(HEADERS) | $(BUILD_DIR)
-	$(EFI_CC) $(EFI_CFLAGS) $(RUNNER_SRCS) $(APP_LDFLAGS) -o $@
+	$(EFI_CC) $(EFI_CFLAGS) -Itests/common $(RUNNER_SRCS) $(APP_LDFLAGS) -o $@
+
+$(TESTER_EFI): $(TESTER_SRCS) $(HEADERS) | $(BUILD_DIR)
+	$(EFI_CC) $(EFI_CFLAGS) -Itests/common $(TESTER_SRCS) $(APP_LDFLAGS) -o $@
 
 $(UNIT_BIN): $(UNIT_SRCS) $(HEADERS) | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) $(UNIT_SRCS) -o $@
@@ -116,6 +123,37 @@ e2e-secboot: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@grep -q "\[e2e-runner\] PASS:" $(BUILD_DIR)/e2e-secboot.log
 
 check: test e2e e2e-secboot
+
+# Build a UEFI-bootable test ISO (works in Ventoy, VMs, and USB sticks)
+ISO_DRIVER  ?= $(DRIVER_EFI)
+ISO_TESTER  ?= $(TESTER_EFI)
+ISO_CONF    ?= testdata/efiduck.conf
+ISO_OUT     ?= $(BUILD_DIR)/efiduck-test.iso
+
+iso: $(ISO_DRIVER) $(ISO_TESTER) $(ISO_CONF) | $(BUILD_DIR)
+	@rm -f $(BUILD_DIR)/efiboot.img $(ISO_OUT)
+	@rm -rf $(BUILD_DIR)/iso-root
+	@mkdir -p $(BUILD_DIR)/iso-root/EFI/BOOT
+	@dd if=/dev/zero of=$(BUILD_DIR)/efiboot.img bs=1M count=4 status=none
+	@mformat -i $(BUILD_DIR)/efiboot.img -v EFIDUCK ::
+	@mmd -i $(BUILD_DIR)/efiboot.img ::/EFI ::/EFI/BOOT
+	@mcopy -i $(BUILD_DIR)/efiboot.img $(ISO_TESTER) ::/EFI/BOOT/BOOTX64.EFI
+	@mcopy -i $(BUILD_DIR)/efiboot.img $(ISO_DRIVER) ::/EFI/BOOT/efiduck.efi
+	@mcopy -i $(BUILD_DIR)/efiboot.img $(ISO_CONF) ::/EFI/BOOT/efiduck.conf
+	@cp $(ISO_TESTER) $(BUILD_DIR)/iso-root/EFI/BOOT/BOOTX64.EFI
+	@cp $(ISO_DRIVER) $(BUILD_DIR)/iso-root/EFI/BOOT/efiduck.efi
+	@cp $(ISO_CONF) $(BUILD_DIR)/iso-root/EFI/BOOT/efiduck.conf
+	@xorriso -as mkisofs \
+		-quiet \
+		-R -J -V "EFIDUCK_TEST" \
+		-e efiboot.img \
+		-no-emul-boot \
+		-append_partition 2 0xef $(BUILD_DIR)/efiboot.img \
+		-o $(ISO_OUT) \
+		-graft-points \
+		/=$(BUILD_DIR)/iso-root \
+		/efiboot.img=$(BUILD_DIR)/efiboot.img
+	@ls -lh $(ISO_OUT)
 
 # Render high-resolution 1024x1024 transparent PNG from docs/logo.svg
 logo-png: docs/logo.svg | $(BUILD_DIR)
