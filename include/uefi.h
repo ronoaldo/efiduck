@@ -1,5 +1,5 @@
-#ifndef EFI_CUSTOM_VENDOR_UEFI_H
-#define EFI_CUSTOM_VENDOR_UEFI_H
+#ifndef EFIDUCK_UEFI_H
+#define EFIDUCK_UEFI_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -78,6 +78,8 @@ typedef struct _EFI_RUNTIME_SERVICES            EFI_RUNTIME_SERVICES;
 typedef struct _EFI_SYSTEM_TABLE                EFI_SYSTEM_TABLE;
 typedef struct _EFI_DEVICE_PATH_PROTOCOL        EFI_DEVICE_PATH_PROTOCOL;
 typedef struct _EFI_SMBIOS_PROTOCOL             EFI_SMBIOS_PROTOCOL;
+typedef struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
+typedef struct _EFI_FILE_PROTOCOL               EFI_FILE_PROTOCOL;
 
 struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
     EFI_STATUS (EFIAPI *Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, BOOLEAN ExtendedVerification);
@@ -126,6 +128,46 @@ typedef struct {
     { 0x5B1B31A1, 0x9562, 0x11D2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
 
 /*
+ * UEFI 2.10 Section 13.4 & 13.5 - Simple File System & File Protocols
+ */
+#define EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID \
+    { 0x964E5B22, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
+
+#define EFI_FILE_MODE_READ 0x0000000000000001ULL
+
+struct _EFI_FILE_PROTOCOL {
+    UINT64 Revision;
+    EFI_STATUS (EFIAPI *Open)(
+        EFI_FILE_PROTOCOL  *This,
+        EFI_FILE_PROTOCOL **NewHandle,
+        const CHAR16       *FileName,
+        UINT64              OpenMode,
+        UINT64              Attributes
+    );
+    EFI_STATUS (EFIAPI *Close)(EFI_FILE_PROTOCOL *This);
+    EFI_STATUS (EFIAPI *Delete)(EFI_FILE_PROTOCOL *This);
+    EFI_STATUS (EFIAPI *Read)(
+        EFI_FILE_PROTOCOL *This,
+        UINTN             *BufferSize,
+        VOID              *Buffer
+    );
+    VOID *Write;
+    VOID *GetPosition;
+    VOID *SetPosition;
+    VOID *GetInfo;
+    VOID *SetInfo;
+    VOID *Flush;
+};
+
+struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
+    UINT64 Revision;
+    EFI_STATUS (EFIAPI *OpenVolume)(
+        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *This,
+        EFI_FILE_PROTOCOL              **Root
+    );
+};
+
+/*
  * UEFI PI 1.7 - EFI_SMBIOS_PROTOCOL
  */
 typedef UINT16 EFI_SMBIOS_HANDLE;
@@ -141,6 +183,13 @@ typedef struct __attribute__((packed)) {
 
 #define EFI_SMBIOS_PROTOCOL_GUID \
     { 0x03583FF6, 0xCB36, 0x4940, { 0x94, 0x7E, 0xB9, 0xB3, 0x9F, 0x4A, 0xFA, 0xF7 } }
+
+/* UEFI Configuration Table GUIDs for published SMBIOS Entry Points */
+#define EFI_SMBIOS_TABLE_GUID \
+    { 0xEB9D2D31, 0x2D88, 0x11D3, { 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } }
+
+#define EFI_SMBIOS3_TABLE_GUID \
+    { 0xF2FD1544, 0x9794, 0x4A2C, { 0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94 } }
 
 struct _EFI_SMBIOS_PROTOCOL {
     EFI_STATUS (EFIAPI *Add)(
@@ -308,6 +357,8 @@ _Static_assert(sizeof(EFI_TABLE_HEADER) == 24, "EFI_TABLE_HEADER size mismatch")
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64, "EFI_SYSTEM_TABLE.ConOut offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88, "EFI_SYSTEM_TABLE.RuntimeServices offset mismatch");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "EFI_SYSTEM_TABLE.BootServices offset mismatch");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, NumberOfTableEntries) == 104, "EFI_SYSTEM_TABLE.NumberOfTableEntries offset mismatch");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConfigurationTable) == 112, "EFI_SYSTEM_TABLE.ConfigurationTable offset mismatch");
 
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 24 + 10 * 8, "EFI_RUNTIME_SERVICES.ResetSystem offset mismatch");
 
@@ -321,6 +372,11 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, CopyMem) == 24 + 41 * 8, "EFI_BOOT_SE
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24, "EFI_LOADED_IMAGE_PROTOCOL.DeviceHandle offset mismatch");
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, FilePath) == 32, "EFI_LOADED_IMAGE_PROTOCOL.FilePath offset mismatch");
 
+_Static_assert(offsetof(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL, OpenVolume) == 8, "EFI_SIMPLE_FILE_SYSTEM_PROTOCOL.OpenVolume offset mismatch");
+_Static_assert(offsetof(EFI_FILE_PROTOCOL, Open) == 8, "EFI_FILE_PROTOCOL.Open offset mismatch");
+_Static_assert(offsetof(EFI_FILE_PROTOCOL, Close) == 16, "EFI_FILE_PROTOCOL.Close offset mismatch");
+_Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "EFI_FILE_PROTOCOL.Read offset mismatch");
+
 _Static_assert(sizeof(EFI_SMBIOS_TABLE_HEADER) == 4, "EFI_SMBIOS_TABLE_HEADER size mismatch");
 _Static_assert(offsetof(EFI_SMBIOS_PROTOCOL, Add) == 0, "EFI_SMBIOS_PROTOCOL.Add offset mismatch");
 _Static_assert(offsetof(EFI_SMBIOS_PROTOCOL, UpdateString) == 8, "EFI_SMBIOS_PROTOCOL.UpdateString offset mismatch");
@@ -329,4 +385,4 @@ _Static_assert(offsetof(EFI_SMBIOS_PROTOCOL, GetNext) == 24, "EFI_SMBIOS_PROTOCO
 _Static_assert(offsetof(EFI_SMBIOS_PROTOCOL, MajorVersion) == 32, "EFI_SMBIOS_PROTOCOL.MajorVersion offset mismatch");
 _Static_assert(offsetof(EFI_SMBIOS_PROTOCOL, MinorVersion) == 33, "EFI_SMBIOS_PROTOCOL.MinorVersion offset mismatch");
 
-#endif /* EFI_CUSTOM_VENDOR_UEFI_H */
+#endif /* EFIDUCK_UEFI_H */

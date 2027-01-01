@@ -1,5 +1,5 @@
-#ifndef EFI_CUSTOM_VENDOR_SMBIOS_H
-#define EFI_CUSTOM_VENDOR_SMBIOS_H
+#ifndef EFIDUCK_SMBIOS_H
+#define EFIDUCK_SMBIOS_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -64,4 +64,4 @@ const char *smbios_get_string(const uint8_t *record, uint8_t formatted_len, uint
  */
 int smbios_parse_type1(const uint8_t *record, SmbiosType1View *out);
 
-#endif /* EFI_CUSTOM_VENDOR_SMBIOS_H */
+#endif /* EFIDUCK_SMBIOS_H */

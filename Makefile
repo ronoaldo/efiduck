@@ -1,11 +1,18 @@
 EFI_CC      := x86_64-w64-mingw32-gcc
+HOST_CC     := gcc
 BUILD_DIR   := build
 ESP_DIR     := $(BUILD_DIR)/esp
+ESP_SB_DIR  := $(BUILD_DIR)/esp-secboot
 
-OVMF_CODE   ?= /usr/share/OVMF/OVMF_CODE_4M.fd
-OVMF_VARS   ?= /usr/share/OVMF/OVMF_VARS_4M.fd
-QEMU        ?= qemu-system-x86_64
-KVM_FLAG    := $(shell [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "-enable-kvm")
+OVMF_CODE          ?= /usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_VARS          ?= /usr/share/OVMF/OVMF_VARS_4M.fd
+OVMF_SECBOOT_CODE  ?= /usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+OVMF_SECBOOT_VARS  ?= /usr/share/OVMF/OVMF_VARS_4M.snakeoil.fd
+SNAKEOIL_KEY       ?= /usr/share/ovmf/PkKek-1-snakeoil.key
+SNAKEOIL_CERT      ?= /usr/share/ovmf/PkKek-1-snakeoil.pem
+SBSIGN             ?= sbsign
+QEMU               ?= qemu-system-x86_64
+KVM_FLAG           := $(shell [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "-enable-kvm")
 
 EFI_CFLAGS  := -Iinclude \
                -ffreestanding \
@@ -16,19 +23,29 @@ EFI_CFLAGS  := -Iinclude \
                -Wall -Wextra -Werror \
                -O2
 
-# Subsystem 11 = EFI_BOOT_SERVICE_DRIVER
-DRIVER_LDFLAGS := -nostdlib -Wl,--subsystem,11 -e efi_main
+HOST_CFLAGS := -Iinclude \
+               -std=c11 \
+               -Wall -Wextra -Werror \
+               -fsanitize=address,undefined \
+               -g
+
+# Subsystem 11 = EFI_BOOT_SERVICE_DRIVER (-s strips symbol table for clean PE/COFF signing)
+DRIVER_LDFLAGS := -nostdlib -s -Wl,--subsystem,11 -e efi_main
 # Subsystem 10 = EFI_APPLICATION
-APP_LDFLAGS    := -nostdlib -Wl,--subsystem,10 -e efi_main
+APP_LDFLAGS    := -nostdlib -s -Wl,--subsystem,10 -e efi_main
 
-DRIVER_SRCS := src/driver.c src/smbios.c src/efi_console.c
-RUNNER_SRCS := tests/e2e/runner.c src/efi_console.c
-HEADERS     := include/uefi.h include/smbios.h include/efi_console.h
+DRIVER_SRCS := src/driver.c src/smbios.c src/config.c src/efi_path.c src/efi_console.c
+RUNNER_SRCS := tests/e2e/runner.c src/smbios.c src/efi_console.c
+UNIT_SRCS   := tests/unit/test_main.c src/smbios.c src/config.c src/efi_path.c
+HEADERS     := include/uefi.h include/smbios.h include/config.h include/efi_path.h include/efi_console.h
 
-DRIVER_EFI  := $(BUILD_DIR)/efi-custom-vendor.efi
+DRIVER_EFI  := $(BUILD_DIR)/efiduck.efi
 RUNNER_EFI  := $(BUILD_DIR)/e2e-runner.efi
+UNIT_BIN    := $(BUILD_DIR)/unit-tests
 
-.PHONY: all clean e2e
+SMBIOS_QEMU_ARGS := -smbios type=1,manufacturer="System manufacturer",product="System Product Name",version="System Version",serial="System Serial Number",sku="SKU",family="To be filled by O.E.M."
+
+.PHONY: all clean test e2e e2e-secboot check
 
 all: $(DRIVER_EFI)
 
@@ -41,12 +58,20 @@ $(DRIVER_EFI): $(DRIVER_SRCS) $(HEADERS) | $(BUILD_DIR)
 $(RUNNER_EFI): $(RUNNER_SRCS) $(HEADERS) | $(BUILD_DIR)
 	$(EFI_CC) $(EFI_CFLAGS) $(RUNNER_SRCS) $(APP_LDFLAGS) -o $@
 
-# Run automated End-to-End test in QEMU + OVMF (headless serial console)
-e2e: $(DRIVER_EFI) $(RUNNER_EFI)
+$(UNIT_BIN): $(UNIT_SRCS) $(HEADERS) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) $(UNIT_SRCS) -o $@
+
+# Run native C unit tests (with AddressSanitizer + UBSan)
+test: $(UNIT_BIN)
+	./$(UNIT_BIN)
+
+# Run automated End-to-End test in QEMU + OVMF (standard UEFI)
+e2e: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@rm -rf $(ESP_DIR) $(BUILD_DIR)/e2e.log
 	@mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/drivers
 	@cp $(RUNNER_EFI) $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI
-	@cp $(DRIVER_EFI) $(ESP_DIR)/EFI/drivers/efi-custom-vendor.efi
+	@cp $(DRIVER_EFI) $(ESP_DIR)/EFI/drivers/efiduck.efi
+	@cp testdata/efiduck.conf $(ESP_DIR)/EFI/drivers/efiduck.conf
 	@cp $(OVMF_VARS) $(BUILD_DIR)/OVMF_VARS.fd
 	@timeout 30 $(QEMU) $(KVM_FLAG) \
 		-machine q35 \
@@ -58,14 +83,38 @@ e2e: $(DRIVER_EFI) $(RUNNER_EFI)
 		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
 		-drive if=pflash,format=raw,file=$(BUILD_DIR)/OVMF_VARS.fd \
 		-drive format=raw,file=fat:rw:$(ESP_DIR) \
-		-smbios type=1,manufacturer="System manufacturer",product="System Product Name",version="System Version",serial="System Serial Number",sku="SKU",family="To be filled by O.E.M." \
+		$(SMBIOS_QEMU_ARGS) \
 		</dev/null
 	@tr -d '\r' < $(BUILD_DIR)/e2e.log | sed 's/\x1b\[[0-9;=]*[a-zA-Z]//g'
-	@grep -q "Manufacturer .*System manufacturer" $(BUILD_DIR)/e2e.log
-	@grep -q "Product Name .*System Product Name" $(BUILD_DIR)/e2e.log
-	@grep -q "SKU Number   .*SKU" $(BUILD_DIR)/e2e.log
-	@grep -q "Family       .*To be filled by O.E.M." $(BUILD_DIR)/e2e.log
 	@grep -q "\[e2e-runner\] PASS:" $(BUILD_DIR)/e2e.log
+
+# Run automated End-to-End test in QEMU + OVMF with Secure Boot enforced (sbsign)
+e2e-secboot: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
+	@rm -rf $(ESP_SB_DIR) $(BUILD_DIR)/e2e-secboot.log $(BUILD_DIR)/snakeoil.key
+	@mkdir -p $(ESP_SB_DIR)/EFI/BOOT $(ESP_SB_DIR)/EFI/drivers
+	@openssl pkey -in $(SNAKEOIL_KEY) -passin pass:snakeoil -out $(BUILD_DIR)/snakeoil.key 2>/dev/null
+	@$(SBSIGN) --key $(BUILD_DIR)/snakeoil.key --cert $(SNAKEOIL_CERT) --output $(ESP_SB_DIR)/EFI/BOOT/BOOTX64.EFI $(RUNNER_EFI)
+	@$(SBSIGN) --key $(BUILD_DIR)/snakeoil.key --cert $(SNAKEOIL_CERT) --output $(ESP_SB_DIR)/EFI/drivers/efiduck.efi $(DRIVER_EFI)
+	@rm -f $(BUILD_DIR)/snakeoil.key
+	@cp testdata/efiduck.conf $(ESP_SB_DIR)/EFI/drivers/efiduck.conf
+	@cp $(OVMF_SECBOOT_VARS) $(BUILD_DIR)/OVMF_VARS_SECBOOT.fd
+	@timeout 30 $(QEMU) $(KVM_FLAG) \
+		-machine q35,smm=on \
+		-m 256M \
+		-display none \
+		-vga none \
+		-net none \
+		-global driver=cfi.pflash01,property=secure,value=on \
+		-serial file:$(BUILD_DIR)/e2e-secboot.log \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_SECBOOT_CODE) \
+		-drive if=pflash,format=raw,file=$(BUILD_DIR)/OVMF_VARS_SECBOOT.fd \
+		-drive format=raw,file=fat:rw:$(ESP_SB_DIR) \
+		$(SMBIOS_QEMU_ARGS) \
+		</dev/null
+	@tr -d '\r' < $(BUILD_DIR)/e2e-secboot.log | sed 's/\x1b\[[0-9;=]*[a-zA-Z]//g'
+	@grep -q "\[e2e-runner\] PASS:" $(BUILD_DIR)/e2e-secboot.log
+
+check: test e2e e2e-secboot
 
 clean:
 	rm -rf $(BUILD_DIR)

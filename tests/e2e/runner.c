@@ -1,4 +1,5 @@
 #include "uefi.h"
+#include "smbios.h"
 #include "efi_console.h"
 
 static UINT16 dp_node_length(const EFI_DEVICE_PATH_PROTOCOL *node) {
@@ -13,10 +14,32 @@ static UINTN str16_len(const CHAR16 *s) {
     return n;
 }
 
-/*
- * Builds a complete EFI Device Path by appending a FilePath media node
- * (e.g. \EFI\drivers\efi-custom-vendor.efi) to the parent device's Device Path.
- */
+static int str8_eq(const char *a, const char *b) {
+    if (a == NULL || b == NULL) {
+        return 0;
+    }
+    while (*a != '\0' && *b != '\0') {
+        if (*a != *b) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int guid_eq(const EFI_GUID *a, const EFI_GUID *b) {
+    if (a->Data1 != b->Data1 || a->Data2 != b->Data2 || a->Data3 != b->Data3) {
+        return 0;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (a->Data4[i] != b->Data4[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static EFI_DEVICE_PATH_PROTOCOL *build_file_device_path(
     EFI_BOOT_SERVICES *bs,
     const EFI_DEVICE_PATH_PROTOCOL *device_dp,
@@ -64,11 +87,139 @@ static EFI_DEVICE_PATH_PROTOCOL *build_file_device_path(
     return (EFI_DEVICE_PATH_PROTOCOL *)buf;
 }
 
+static int read_smbios_type1_via_protocol(EFI_SYSTEM_TABLE *st, SmbiosType1View *out) {
+    EFI_GUID smbios_guid = EFI_SMBIOS_PROTOCOL_GUID;
+    EFI_SMBIOS_PROTOCOL *smbios = NULL;
+    if (EFI_ERROR(st->BootServices->LocateProtocol(&smbios_guid, NULL, (VOID **)&smbios)) || smbios == NULL) {
+        return 0;
+    }
+
+    EFI_SMBIOS_HANDLE handle = SMBIOS_HANDLE_PI_RESERVED;
+    EFI_SMBIOS_TYPE type = SMBIOS_TYPE_SYSTEM_INFORMATION;
+    EFI_SMBIOS_TABLE_HEADER *record = NULL;
+    if (EFI_ERROR(smbios->GetNext(smbios, &handle, &type, &record, NULL)) || record == NULL) {
+        return 0;
+    }
+
+    return smbios_parse_type1((const uint8_t *)record, out);
+}
+
+/*
+ * Walks the raw published SMBIOS table from EFI_SYSTEM_TABLE->ConfigurationTable
+ * (the exact memory table consumed by Linux /sys/class/dmi/id and Windows)
+ * to confirm that EFI_SMBIOS_PROTOCOL.UpdateString() updated it too.
+ */
+static int read_smbios_type1_via_config_table(EFI_SYSTEM_TABLE *st, SmbiosType1View *out) {
+    EFI_GUID smbios3_guid = EFI_SMBIOS3_TABLE_GUID;
+    EFI_GUID smbios2_guid = EFI_SMBIOS_TABLE_GUID;
+
+    const uint8_t *table_base = NULL;
+    UINTN table_size = 0;
+
+    for (UINTN i = 0; i < st->NumberOfTableEntries; i++) {
+        const EFI_CONFIGURATION_TABLE *ct = &st->ConfigurationTable[i];
+        if (guid_eq(&ct->VendorGuid, &smbios3_guid) && ct->VendorTable != NULL) {
+            const uint8_t *ep = (const uint8_t *)ct->VendorTable;
+            if (ep[0] == '_' && ep[1] == 'S' && ep[2] == 'M' && ep[3] == '3' && ep[4] == '_') {
+                uint32_t max_sz = 0;
+                uint64_t addr = 0;
+                st->BootServices->CopyMem(&max_sz, ep + 12, sizeof(max_sz));
+                st->BootServices->CopyMem(&addr, ep + 16, sizeof(addr));
+                table_base = (const uint8_t *)(UINTN)addr;
+                table_size = max_sz;
+                break;
+            }
+        }
+    }
+
+    if (table_base == NULL) {
+        for (UINTN i = 0; i < st->NumberOfTableEntries; i++) {
+            const EFI_CONFIGURATION_TABLE *ct = &st->ConfigurationTable[i];
+            if (guid_eq(&ct->VendorGuid, &smbios2_guid) && ct->VendorTable != NULL) {
+                const uint8_t *ep = (const uint8_t *)ct->VendorTable;
+                if (ep[0] == '_' && ep[1] == 'S' && ep[2] == 'M' && ep[3] == '_') {
+                    uint16_t sz = 0;
+                    uint32_t addr = 0;
+                    st->BootServices->CopyMem(&sz, ep + 22, sizeof(sz));
+                    st->BootServices->CopyMem(&addr, ep + 24, sizeof(addr));
+                    table_base = (const uint8_t *)(UINTN)addr;
+                    table_size = sz;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (table_base == NULL || table_size < 4) {
+        return 0;
+    }
+
+    const uint8_t *p = table_base;
+    const uint8_t *end = table_base + table_size;
+
+    while (p + 4 <= end) {
+        uint8_t type = p[0];
+        uint8_t len = p[1];
+        if (len < 4 || p + len > end) {
+            break;
+        }
+        if (type == SMBIOS_TYPE_SYSTEM_INFORMATION) {
+            return smbios_parse_type1(p, out);
+        }
+        if (type == 127) { /* End-of-table structure */
+            break;
+        }
+        /* Advance past formatted area + NUL-terminated string section */
+        const uint8_t *s = p + len;
+        while (s + 1 < end && !(s[0] == 0 && s[1] == 0)) {
+            s++;
+        }
+        p = s + 2;
+    }
+
+    return 0;
+}
+
+static int assert_field(
+    EFI_SYSTEM_TABLE *st,
+    const CHAR16 *source,
+    const CHAR16 *name,
+    const char *actual,
+    const char *expected
+) {
+    if (str8_eq(actual, expected)) {
+        return 1;
+    }
+    efi_print(st, L"[e2e-runner] FAIL (");
+    efi_print(st, source);
+    efi_print(st, L") ");
+    efi_print(st, name);
+    efi_print(st, L": expected '");
+    efi_print_ascii(st, expected);
+    efi_print(st, L"', got '");
+    efi_print_ascii(st, actual);
+    efi_print(st, L"'\r\n");
+    return 0;
+}
+
+static int verify_patched_view(EFI_SYSTEM_TABLE *st, const CHAR16 *source, const SmbiosType1View *v) {
+    int ok = 1;
+    ok &= assert_field(st, source, L"Manufacturer",  v->manufacturer,  "ASUSTeK COMPUTER INC.");
+    ok &= assert_field(st, source, L"Product Name",  v->product_name,  "Jupiter Workstation (TUF X570-PLUS/BR)");
+    ok &= assert_field(st, source, L"Version",       v->version,       "1.0");
+    ok &= assert_field(st, source, L"Serial Number", v->serial_number, "System Serial Number");
+    ok &= assert_field(st, source, L"SKU Number",    v->sku_number,    "JUPITER-X570");
+    ok &= assert_field(st, source, L"Family",        v->family,        "Custom Desktop");
+    return ok;
+}
+
 /*
  * E2E Harness (UEFI Application):
- * Loads and starts \EFI\drivers\efi-custom-vendor.efi via standard UEFI
- * BootServices (matching how DriverOrder / rEFInd loads drivers), reports
- * status on the console, and powers off the VM cleanly.
+ *   1. Confirms initial unpatched SMBIOS Type 1 ("System Product Name")
+ *   2. Loads and starts \EFI\drivers\efiduck.efi (matching DriverOrder / rEFInd)
+ *   3. Verifies patched SMBIOS Type 1 via BOTH EFI_SMBIOS_PROTOCOL and raw
+ *      UEFI ConfigurationTable (what Linux & Windows consume)
+ *   4. Powers off QEMU cleanly
  */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
     EFI_BOOT_SERVICES *bs = st->BootServices;
@@ -80,7 +231,19 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
     EFI_HANDLE driver_handle = NULL;
     EFI_STATUS status;
 
-    efi_print(st, L"\r\n=== [e2e-runner] Starting UEFI Driver E2E Test ===\r\n");
+    efi_print(st, L"\r\n=== [e2e-runner] Starting efiduck E2E Test ===\r\n");
+
+    SmbiosType1View before;
+    if (!read_smbios_type1_via_protocol(st, &before)) {
+        efi_print(st, L"[e2e-runner] FAIL: Could not read SMBIOS Type 1 before driver\r\n");
+        goto shutdown;
+    }
+    if (!assert_field(st, L"BEFORE", L"Product Name", before.product_name, "System Product Name")) {
+        goto shutdown;
+    }
+    efi_print(st, L"[e2e-runner] BEFORE Product Name: ");
+    efi_print_ascii(st, before.product_name);
+    efi_print(st, L"\r\n");
 
     status = bs->HandleProtocol(image_handle, &loaded_image_guid, (VOID **)&self_image);
     if (EFI_ERROR(status)) {
@@ -98,7 +261,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
         goto shutdown;
     }
 
-    driver_dp = build_file_device_path(bs, esp_dp, L"\\EFI\\drivers\\efi-custom-vendor.efi");
+    driver_dp = build_file_device_path(bs, esp_dp, L"\\EFI\\drivers\\efiduck.efi");
     if (driver_dp == NULL) {
         efi_print(st, L"[e2e-runner] FAIL: build_file_device_path returned NULL\r\n");
         goto shutdown;
@@ -120,7 +283,28 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
         goto shutdown;
     }
 
-    efi_print(st, L"[e2e-runner] PASS: Driver loaded and started successfully!\r\n");
+    SmbiosType1View after_proto;
+    if (!read_smbios_type1_via_protocol(st, &after_proto)) {
+        efi_print(st, L"[e2e-runner] FAIL: Could not read SMBIOS via protocol after driver\r\n");
+        goto shutdown;
+    }
+    if (!verify_patched_view(st, L"EFI_SMBIOS_PROTOCOL", &after_proto)) {
+        goto shutdown;
+    }
+
+    SmbiosType1View after_table;
+    if (!read_smbios_type1_via_config_table(st, &after_table)) {
+        efi_print(st, L"[e2e-runner] FAIL: Could not read raw SMBIOS ConfigurationTable\r\n");
+        goto shutdown;
+    }
+    if (!verify_patched_view(st, L"ConfigurationTable", &after_table)) {
+        goto shutdown;
+    }
+
+    efi_print(st, L"[e2e-runner] AFTER Product Name (raw table): ");
+    efi_print_ascii(st, after_table.product_name);
+    efi_print(st, L"\r\n");
+    efi_print(st, L"[e2e-runner] PASS: SMBIOS Type 1 patched in both EFI_SMBIOS_PROTOCOL and ConfigurationTable!\r\n");
 
 shutdown:
     if (driver_dp != NULL) {
