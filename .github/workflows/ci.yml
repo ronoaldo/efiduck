@@ -86,7 +86,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          EXTRA_FLAGS=""
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            EXTRA_FLAGS="--prerelease"
+          fi
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             dist/efiduck.efi \
             dist/efiduck-chain.efi \
             dist/efiduck-test.efi \
@@ -94,4 +99,5 @@ jobs:
             dist/efiduck.conf.example \
             dist/SHA256SUMS \
             --title "efiduck ${GITHUB_REF_NAME}" \
-            --generate-notes
+            --generate-notes \
+            ${EXTRA_FLAGS}
