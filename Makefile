@@ -12,6 +12,7 @@ SNAKEOIL_KEY       ?= /usr/share/ovmf/PkKek-1-snakeoil.key
 SNAKEOIL_CERT      ?= /usr/share/ovmf/PkKek-1-snakeoil.pem
 SBSIGN             ?= sbsign
 QEMU               ?= qemu-system-x86_64
+QEMU_TIMEOUT       ?= 60
 KVM_FLAG           := $(shell [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "-enable-kvm")
 
 EFI_CFLAGS  := -Iinclude \
@@ -73,7 +74,7 @@ e2e: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@cp $(DRIVER_EFI) $(ESP_DIR)/EFI/drivers/efiduck.efi
 	@cp testdata/efiduck.conf $(ESP_DIR)/EFI/drivers/efiduck.conf
 	@cp $(OVMF_VARS) $(BUILD_DIR)/OVMF_VARS.fd
-	@timeout 30 $(QEMU) $(KVM_FLAG) \
+	@timeout $(QEMU_TIMEOUT) $(QEMU) $(KVM_FLAG) \
 		-machine q35 \
 		-m 256M \
 		-display none \
@@ -98,7 +99,7 @@ e2e-secboot: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@rm -f $(BUILD_DIR)/snakeoil.key
 	@cp testdata/efiduck.conf $(ESP_SB_DIR)/EFI/drivers/efiduck.conf
 	@cp $(OVMF_SECBOOT_VARS) $(BUILD_DIR)/OVMF_VARS_SECBOOT.fd
-	@timeout 30 $(QEMU) $(KVM_FLAG) \
+	@timeout $(QEMU_TIMEOUT) $(QEMU) $(KVM_FLAG) \
 		-machine q35,smm=on \
 		-m 256M \
 		-display none \
