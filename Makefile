@@ -45,7 +45,7 @@ UNIT_BIN    := $(BUILD_DIR)/unit-tests
 
 SMBIOS_QEMU_ARGS := -smbios type=1,manufacturer="System manufacturer",product="System Product Name",version="System Version",serial="System Serial Number",sku="SKU",family="To be filled by O.E.M."
 
-.PHONY: all clean test e2e e2e-secboot check
+.PHONY: all clean test e2e e2e-secboot check logo-png
 
 all: $(DRIVER_EFI)
 
@@ -115,6 +115,12 @@ e2e-secboot: $(DRIVER_EFI) $(RUNNER_EFI) testdata/efiduck.conf
 	@grep -q "\[e2e-runner\] PASS:" $(BUILD_DIR)/e2e-secboot.log
 
 check: test e2e e2e-secboot
+
+# Render high-resolution 1024x1024 transparent PNG from docs/logo.svg
+logo-png: docs/logo.svg | $(BUILD_DIR)
+	rsvg-convert -w 860 docs/logo.svg -o $(BUILD_DIR)/logo_raw.png
+	magick -size 1024x1024 xc:none $(BUILD_DIR)/logo_raw.png -gravity center -composite PNG32:docs/logo.png
+	rm -f $(BUILD_DIR)/logo_raw.png
 
 clean:
 	rm -rf $(BUILD_DIR)
